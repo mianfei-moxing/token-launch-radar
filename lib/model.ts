@@ -106,6 +106,12 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
+  /** How much the row's multiple rests on: the count of live comparables in its category. */
+  confidence: 'high' | 'medium' | 'low';
+  /** The share of dated protocols like this one that already have a token. Never multiplied into
+   * the implied value: it is a second number, shown beside it, so the ranking stays one clean
+   * function of value while the reader can see how often this kind of protocol launches. */
+  launch_odds: number;
   model: {
     multiple: number;
     growth_pct: number;
@@ -133,6 +139,8 @@ export interface RadarRow {
   multiple: number;
   growth_multiplier: number;
   maturity_multiplier: number;
+  confidence: 'high' | 'medium' | 'low';
+  launch_odds: number;
   farm_steps: string[];
   note: string | null;
 }
@@ -157,6 +165,11 @@ export interface RadarData {
   model_version: string;
   global_multiple: number;
   category_multiples: Record<string, number>;
+  /** Live comparables behind each category's multiple, so the page can say how much evidence a
+   * row's multiple rests on. */
+  category_peers: Record<string, number>;
+  protocol_size: number;
+  pretoken_size: number;
   watchlist_size: number;
   board_size: number;
   early_size: number;
@@ -232,6 +245,75 @@ export function multipleFor(category: string | null, stats: CategoryStats, model
     m = (entry.n * entry.median + model.shrink_k * stats.globalMedian) / (entry.n + model.shrink_k);
   }
   return Math.max(model.multiple_floor, Math.min(model.multiple_cap, m));
+}
+
+const round3 = (n: number): number => Math.round(n * 1e3) / 1e3;
+
+/** How much a row's multiple rests on, from the count of live comparables in its category: ten or
+ * more peers is high, the minimum the model trusts is medium, anything thinner is low and its
+ * multiple already fell back to the universe median. */
+export function confidenceFor(n: number, minComps: number): 'high' | 'medium' | 'low' {
+  if (n >= 10) return 'high';
+  if (n >= minComps) return 'medium';
+  return 'low';
+}
+
+/** The age buckets the launch-odds cohort is cut by, in days. */
+const AGE_BUCKETS = [180, 365, 730, 1100];
+
+/** Which bucket an age falls in, or -1 when the age is unknown. */
+function ageBucket(age: number | null): number {
+  if (age === null) return -1;
+  for (let i = 0; i < AGE_BUCKETS.length; i++) if (age <= AGE_BUCKETS[i]!) return i;
+  return AGE_BUCKETS.length;
+}
+
+/** The cohort table behind launch odds: for a category and an age, the share of dated protocols
+ * like it that already have a token. */
+export interface LaunchOddsTable {
+  oddsFor(category: string | null, age: number | null): number;
+}
+
+/** Build the cohort table from the snapshot's own figures. Dated protocols only; exchanges and
+ * versioned pools are a different kind and are left out, the same exclusion the board's
+ * rankability rule uses. A cell with fewer than five protocols falls back to its age bucket's
+ * rate, and a thin bucket falls back to the whole snapshot's rate, so no row ever shows a rate
+ * computed from one or two protocols. */
+export function launchOdds(snapshot: Snapshot): LaunchOddsTable {
+  const dated = snapshot.protocols.filter((p) => p.listed_at !== null && p.category !== 'CEX' && !VERSIONED.test(p.name));
+  const cell = new Map<string, [number, number]>();
+  const bucket = new Map<number, [number, number]>();
+  let globalLive = 0;
+  let globalTotal = 0;
+  for (const p of dated) {
+    const age = ageDays(snapshot.as_of, p.listed_at);
+    const b = ageBucket(age);
+    if (b < 0) continue;
+    const live = isPreToken(p) ? 0 : 1;
+    const key = `${p.category ?? ''}|${b}`;
+    const c = cell.get(key) ?? [0, 0];
+    c[0] += live;
+    c[1] += 1;
+    cell.set(key, c);
+    const bt = bucket.get(b) ?? [0, 0];
+    bt[0] += live;
+    bt[1] += 1;
+    bucket.set(b, bt);
+    globalLive += live;
+    globalTotal += 1;
+  }
+  const global = globalTotal === 0 ? 0.5 : globalLive / globalTotal;
+  return {
+    oddsFor(category, age) {
+      const b = ageBucket(age);
+      if (b < 0) return round3(global);
+      const c = cell.get(`${category ?? ''}|${b}`);
+      if (c !== undefined && c[1] >= 5) return round3(c[0] / c[1]);
+      const bt = bucket.get(b);
+      if (bt !== undefined && bt[1] >= 5) return round3(bt[0] / bt[1]);
+      return round3(global);
+    },
+  };
 }
 
 /** The three multipliers and the implied value one protocol gets under `model`. */
@@ -417,6 +499,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const stats = categoryStats(snapshot);
+  const odds = launchOdds(snapshot);
   const index = bySlug(snapshot.protocols);
   const chosen = new Map<string, SnapshotProtocol>();
   // The watchlist is the floor: every slug, even one the snapshot no longer carries (it cannot, but the
@@ -453,6 +536,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_status: 'pre-token',
     age_days: s.age,
     implied_value_usd: s.implied,
+    confidence: confidenceFor(stats.byCategory.get(s.p.category ?? '')?.n ?? 0, model.min_comps),
+    launch_odds: odds.oddsFor(s.p.category, s.age),
     model: {
       multiple: round4(s.multiple),
       growth_pct: s.growthPct,
@@ -499,6 +584,8 @@ export function radarRow(row: BoardRow): RadarRow {
     multiple: row.model.multiple,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
+    confidence: row.confidence,
+    launch_odds: row.launch_odds,
     farm_steps: row.farm_steps,
     note: row.note,
   };
@@ -514,6 +601,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   for (const [cat, entry] of stats.byCategory) {
     if (entry.n >= model.min_comps) categoryMultiples[cat] = round4(multipleFor(cat, stats, model));
   }
+  const categoryPeers: Record<string, number> = {};
+  for (const [cat, entry] of stats.byCategory) categoryPeers[cat] = entry.n;
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -522,6 +611,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model_version: MODEL_VERSION,
     global_multiple: round4(stats.globalMedian),
     category_multiples: categoryMultiples,
+    category_peers: categoryPeers,
+    protocol_size: snapshot.protocols.length,
+    pretoken_size: snapshot.protocols.filter((p) => isPreToken(p)).length,
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     early_size: early,
