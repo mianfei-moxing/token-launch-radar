@@ -1,14 +1,15 @@
-// Token Radar, radar-2 model: the sealed snapshot in, a ranked board out.
+// Token Radar, radar-4 model: the sealed snapshot in, a ranked board out.
 //
-// This entry scores every pre-token protocol in the snapshot with the model in lib/model.ts — the
-// multiple comes from the snapshot's own live comparables, never from a hardcoded list — and writes
-// the ranked board to /output/board.json, the dashboard data to /output/data.js, and the dashboard
-// and screenshots beside them. The dossier is written last, from the same output, so the scorer can
-// rebuild it and compare bytes.
+// This entry scores every pre-token protocol in the snapshot with the model in lib/model.ts — a
+// fitted curve plus the category's own effect, chosen out of sample, never a hardcoded list — and
+// writes the ranked board to /output/board.json, the dashboard data to /output/data.js, and the
+// dashboard and screenshots beside them. The dossier is written last, from the same output, so
+// the scorer can rebuild it and compare bytes.
 //
-// The farm plans for the 40 watchlist protocols are researched per protocol and ship as data
-// (lib/farm-steps.json), not as code: the program reads them, it does not hardcode them. Early rows
-// below the watchlist floor get a plan derived from their own record instead.
+// The farm plans for the 40 watchlist protocols and for the thirty highest early rows are
+// researched per protocol and ship as data (lib/farm-steps.json), not as code: the program reads
+// them, it does not hardcode them. The remaining early rows below the watchlist floor get a plan
+// derived from their own record instead.
 //
 // Run it locally against the kit's snapshot:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
