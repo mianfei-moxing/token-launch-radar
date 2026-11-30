@@ -1,4 +1,4 @@
-// Token Radar, radar-4 model: the sealed snapshot in, a ranked board out.
+// Token Radar, radar-5 model: the sealed snapshot in, a ranked board out.
 //
 // This entry scores every pre-token protocol in the snapshot with the model in lib/model.ts — a
 // fitted curve plus the category's own effect, chosen out of sample, never a hardcoded list — and
