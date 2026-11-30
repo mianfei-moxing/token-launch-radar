@@ -9,7 +9,7 @@
   if (!DATA) return;
 
   const mount = document.getElementById('board');
-  const view = { q: '', category: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
+  const view = { q: '', category: 'all', confidence: 'all', odds: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
 
   // ---- small value formatters ---------------------------------------------------------
 
@@ -165,6 +165,10 @@
     const q = view.q.trim().toLowerCase();
     return DATA.rows.filter((r) => {
       if (view.category !== 'all' && r.category !== view.category) return false;
+      if (view.confidence !== 'all' && r.confidence !== view.confidence) return false;
+      if (view.odds === 'high' && r.launch_odds < 0.5) return false;
+      if (view.odds === 'mid' && (r.launch_odds < 0.25 || r.launch_odds >= 0.5)) return false;
+      if (view.odds === 'low' && r.launch_odds >= 0.25) return false;
       if (!q) return true;
       const hay = [r.name, r.slug, r.category, (r.chains || []).join(' ')].join(' ').toLowerCase();
       return hay.includes(q);
@@ -178,6 +182,7 @@
       if (key === 'tvl') return r.tvl_usd;
       if (key === 'growth') return r.change_7d ?? -Infinity;
       if (key === 'age') return r.age_days ?? Infinity;
+      if (key === 'expected') return r.expected_value_usd;
       return r.implied_value_usd;
     };
     return list.slice().sort((a, b) => {
@@ -192,10 +197,10 @@
   function downloadCsv() {
     const list = sortedRows(visibleRows());
     const quote = (v) => '"' + String(v ?? '').replaceAll('"', '""') + '"';
-    const head = ['rank', 'name', 'category', 'chains', 'tvl_usd', 'change_7d', 'age_days', 'implied_value_usd', 'implied_lo', 'implied_hi', 'curve_value', 'category_multiplier', 'confidence', 'launch_odds'];
+    const head = ['rank', 'name', 'category', 'chains', 'tvl_usd', 'change_7d', 'age_days', 'implied_value_usd', 'expected_value_usd', 'implied_lo', 'implied_hi', 'curve_value', 'category_multiplier', 'confidence', 'launch_odds'];
     const lines = [head.join(',')];
     for (const r of list) {
-      lines.push([r.rank, r.name, r.category, (r.chains || []).join(';'), r.tvl_usd, r.change_7d, r.age_days, r.implied_value_usd, r.implied_lo, r.implied_hi, r.curve_value, r.category_multiplier, r.confidence, r.launch_odds].map(quote).join(','));
+      lines.push([r.rank, r.name, r.category, (r.chains || []).join(';'), r.tvl_usd, r.change_7d, r.age_days, r.implied_value_usd, r.expected_value_usd, r.implied_lo, r.implied_hi, r.curve_value, r.category_multiplier, r.confidence, r.launch_odds].map(quote).join(','));
     }
     const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
     const a = document.createElement('a');
@@ -278,12 +283,26 @@
       categories.map((c) => h('option', { value: c, text: c, selected: c === view.category ? 'selected' : null })),
     );
     select.addEventListener('change', () => { view.category = select.value; writeHash(); render(); });
+    const conf = h('select', { id: 'confidence', 'aria-label': 'Filter by confidence' },
+      h('option', { value: 'all', text: 'Any confidence' }),
+      ['high', 'medium', 'low'].map((c) => h('option', { value: c, text: c + ' confidence', selected: c === view.confidence ? 'selected' : null })),
+    );
+    conf.addEventListener('change', () => { view.confidence = conf.value; render(); });
+    const odds = h('select', { id: 'odds', 'aria-label': 'Filter by launch odds' },
+      h('option', { value: 'all', text: 'Any launch odds' }),
+      h('option', { value: 'high', text: 'Launch odds 50%+', selected: view.odds === 'high' ? 'selected' : null }),
+      h('option', { value: 'mid', text: 'Launch odds 25–50%', selected: view.odds === 'mid' ? 'selected' : null }),
+      h('option', { value: 'low', text: 'Launch odds under 25%', selected: view.odds === 'low' ? 'selected' : null }),
+    );
+    odds.addEventListener('change', () => { view.odds = odds.value; render(); });
     const pre = h('button', { type: 'button', 'aria-pressed': view.tab === 'pre-token' ? 'true' : 'false', text: 'Pre-token', onclick: () => { view.tab = 'pre-token'; render(); } });
     const live = h('button', { type: 'button', 'aria-pressed': view.tab === 'live' ? 'true' : 'false', text: 'Live token', onclick: () => { view.tab = 'live'; render(); } });
     const csv = h('button', { type: 'button', text: 'Download CSV', onclick: downloadCsv });
     return h('div', { class: 'controls' },
       h('div', { class: 'field' }, h('label', { for: 'q', text: 'Search' }), search),
       h('div', { class: 'field' }, h('label', { for: 'category', text: 'Category' }), select),
+      h('div', { class: 'field' }, h('label', { for: 'confidence', text: 'Confidence' }), conf),
+      h('div', { class: 'field' }, h('label', { for: 'odds', text: 'Launch odds' }), odds),
       h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Token status' }), h('div', { class: 'tabs' }, pre, live)),
       csv,
       h('span', { class: 'count', text: view.tab === 'pre-token' ? visibleRows().length + ' rows shown' : DATA.live.length + ' live-token protocols' }),
@@ -340,6 +359,7 @@
           h('div', { class: 'bar', 'aria-hidden': 'true' }, h('i', { style: 'width:' + width + '%' })),
           h('span', { class: 'num', text: money(r.implied_value_usd) }),
         )),
+        h('td', { class: 'num', text: money(r.expected_value_usd) }),
         h('td', null, h('span', { class: 'status', text: 'no token' })),
       ));
     }
@@ -354,6 +374,7 @@
             sortButton('growth', '7d'),
             sortButton('age', 'Age'),
             sortButton('implied', 'Implied value'),
+            sortButton('expected', 'Expected value'),
             h('th', { scope: 'col', text: 'Token' }),
           )),
           tbody,
@@ -452,7 +473,7 @@
       ),
       h('p', { class: 'sub', text: `The growth and maturity multipliers are a stated judgment, not a fitted effect: a pre-token protocol has no market price, so its growth and its age are the only signals that it is becoming more valuable. On live protocols, whose market caps already price those in, the multipliers add nothing — the table shows the full formula scoring worse than the base alone. They are kept small and shown separately, so the reader can see what the model asserts and what the data proves.` }),
       h('h3', { text: 'Uncertainty, confidence and launch odds' }),
-      h('p', { class: 'sub', text: `Every row carries a bootstrap range: the live comparables are resampled ${DATA.bootstrap ? DATA.bootstrap.resamples : 200} times, the curve and the adjustments refitted each time, and the row's implied value recomputed, so the range is the model's own uncertainty, shown beside the point estimate. Confidence comes from the live peers behind a row's category adjustment: high means 10 or more, medium ${m.min_comps} to 9, low means fewer, and a low row's adjustment is already shrunk toward 1.0. Launch odds are the share of dated protocols of the same category and age that already have a token; they never change the implied value, they sit beside it, and they are a cohort rate, never a launch date.` }),
+      h('p', { class: 'sub', text: `Every row carries a bootstrap range: the live comparables are resampled ${DATA.bootstrap ? DATA.bootstrap.resamples : 200} times, the curve and the adjustments refitted each time, and the row's implied value recomputed, so the range is the model's own uncertainty, shown beside the point estimate. Confidence comes from the live peers behind a row's category adjustment: high means 10 or more, medium ${m.min_comps} to 9, low means fewer, and a low row's adjustment is already shrunk toward 1.0. Launch odds are the share of dated protocols of the same category and age that already have a token; they never change the implied value, they sit beside it, and they are a cohort rate, never a launch date. The expected value is the implied value weighted by those odds, so a large protocol in a category that rarely launches is worth less, on expectation, than the same size in a category that usually does; the board stays ranked by implied value, and the expected value is a second sort, not a second ranking.` }),
       h('h3', { text: 'How the board was built' }),
       h('p', { class: 'sub', text: `How the board was built: ${DATA.protocol_size} protocols in the snapshot, ${DATA.pretoken_size} with no token, ${DATA.watchlist_size} on the watchlist plus ${DATA.early_size} early rows below the floor, ${DATA.board_size} rows ranked. The early radar is every rankable pre-token protocol below the watchlist floor, uncapped: the board's size is the snapshot's own early universe, not a chosen number.` }),
       h('p', { class: 'sub', text: `TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ${m.unknown_age_days} days. The live-token protocols are set aside with their market caps shown.` }),
@@ -473,6 +494,9 @@
     const steps = planFor(row);
     const again = recompute(row);
     const agrees = again === row.implied_value_usd;
+    const expectedAgain = Math.max(1, Math.round(again * row.launch_odds));
+    const expectedAgrees = expectedAgain === row.expected_value_usd;
+    const comps = (DATA.category_comps || {})[row.category || ''] || [];
     dialog.appendChild(h('div', { class: 'detail-head' },
       h('div', null,
         h('span', { class: 'brand-name', text: 'Rank ' + row.rank + ' of ' + DATA.board_size }),
@@ -492,12 +516,35 @@
         h('div', null, h('span', { text: 'Growth multiplier' }), h('b', { class: 'num', text: String(row.growth_multiplier) })),
         h('div', null, h('span', { text: 'Maturity multiplier' }), h('b', { class: 'num', text: String(row.maturity_multiplier) })),
         h('div', null, h('span', { text: 'Implied value' }), h('b', { class: 'num', text: money(row.implied_value_usd) })),
+        h('div', null, h('span', { text: 'Expected value' }), h('b', { class: 'num', text: money(row.expected_value_usd) })),
         h('div', null, h('span', { text: 'Bootstrap range (p10-p90)' }), h('b', { class: 'num', text: money(row.implied_lo) + ' – ' + money(row.implied_hi) })),
         h('div', null, h('span', { text: 'Confidence' }), h('b', { class: 'num', text: row.confidence + ' (' + ((DATA.category_peers || {})[row.category || ''] || 0) + ' live peers in this category)' })),
         h('div', null, h('span', { text: 'Launch odds' }), h('b', { class: 'num', text: Math.round(row.launch_odds * 100) + '%' })),
       ),
-      h('p', { class: 'sub', text: `Model ${DATA.model_version}: the same function scores every protocol. The page recomputes this row as ${money(again)}${agrees ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.'} The bootstrap range is the model's own uncertainty: the point estimate sits inside it, and a wide range means the curve and the category say different things about this protocol. Launch odds are a cohort rate, not a launch date: they say how often protocols like this one already have a token, never when this one will. This is an estimate, not a price.` }),
+      h('p', { class: 'sub', text: `Model ${DATA.model_version}: the same function scores every protocol. The page recomputes this row as ${money(again)}${agrees ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.'} The expected value recomputes as ${money(expectedAgain)}${expectedAgrees ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.'} The bootstrap range is the model's own uncertainty: the point estimate sits inside it, and a wide range means the curve and the category say different things about this protocol. Launch odds are a cohort rate, not a launch date: they say how often protocols like this one already have a token, never when this one will. This is an estimate, not a price.` }),
     ));
+    if (comps.length > 0) {
+      dialog.appendChild(h('section', { class: 'detail-section' },
+        h('h3', { text: 'What the category adjustment rests on' }),
+        h('p', { class: 'sub', text: `The five largest live-token protocols in ${row.category || 'this category'}, by market cap. Their market-cap-to-TVL multiples are the evidence behind the category's adjustment to the curve; the adjustment itself is the median of all of them, shrunk toward 1.0, not just these five.` }),
+        h('div', { class: 'table-wrap' },
+          h('table', { class: 'valid' },
+            h('thead', null, h('tr', null,
+              h('th', { scope: 'col', text: 'Live protocol' }),
+              h('th', { scope: 'col', text: 'Market cap' }),
+              h('th', { scope: 'col', text: 'TVL' }),
+              h('th', { scope: 'col', text: 'Mcap / TVL' }),
+            )),
+            h('tbody', null, comps.map((c) => h('tr', null,
+              h('td', { text: c.name }),
+              h('td', { class: 'num', text: money(c.mcap_usd) }),
+              h('td', { class: 'num', text: money(c.tvl_usd) }),
+              h('td', { class: 'num', text: c.multiple.toFixed(2) + 'x' }),
+            ))),
+          ),
+        ),
+      ));
+    }
     if (row.note) {
       dialog.appendChild(h('section', { class: 'detail-section' },
         h('h3', { text: 'Read this first' }),
