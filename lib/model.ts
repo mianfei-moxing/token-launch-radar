@@ -141,6 +141,9 @@ export interface BoardRow {
   };
   farm_steps: string[];
   note: string | null;
+  /** Whether the protocol runs a points program a farmer can join (null when the row has no
+   * researched plan). The dashboard filters on this. */
+  points_program: 'yes' | 'no' | 'unknown' | null;
 }
 
 /** The dashboard's compact view of one row, with farm plans generated in the page. */
@@ -167,6 +170,7 @@ export interface RadarRow {
   launch_odds: number;
   farm_steps: string[];
   note: string | null;
+  points_program: 'yes' | 'no' | 'unknown' | null;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -607,10 +611,13 @@ interface ResearchedPlan {
   name: string;
   steps: string[];
   notes: string | null;
+  /** Whether the protocol runs a points program a farmer can join. The watchlist file records
+   * this as a sentence; the early files record "yes" | "no" | "unknown". pointsProgram() normalises it. */
+  points_program?: string;
 }
 
 /**
- * The research file: the 40 watchlist protocols' farm plans, each researched by hand against the
+ * The research file: the researched protocols' farm plans, each researched by hand against the
  * protocol's own pages and docs, with its cost, time and honest caveats. Loaded at run time so the
  * program never carries a hardcoded list of names; the file is the research session's own record.
  */
@@ -625,6 +632,21 @@ const RESEARCHED = loadResearchedPlans();
 /** Whether the research file holds a researched farm plan for this slug. */
 export function hasResearchedPlan(slug: string): boolean {
   return RESEARCHED.has(slug);
+}
+
+/** A row's points-program status, normalised from the research file's wording: "yes" when the
+ * protocol runs a points program a farmer can join, "no" when it does not, "unknown" when the
+ * research could not establish it, null when the row has no researched plan at all. */
+export function pointsProgram(slug: string): 'yes' | 'no' | 'unknown' | null {
+  const raw = RESEARCHED.get(slug)?.points_program;
+  if (raw === undefined || raw === null) return null;
+  const s = raw.trim().toLowerCase();
+  if (s.startsWith('yes')) return 'yes';
+  if (s.startsWith('no')) return 'no';
+  if (s.startsWith('unknown')) return 'unknown';
+  if (s.includes('no points')) return 'no';
+  if (s.includes('points program')) return 'yes';
+  return 'unknown';
 }
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
@@ -806,6 +828,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
     note: RESEARCHED.get(s.p.slug)?.notes ?? null,
+    points_program: pointsProgram(s.p.slug),
   }));
 }
 
@@ -851,6 +874,7 @@ export function radarRow(row: BoardRow): RadarRow {
     launch_odds: row.launch_odds,
     farm_steps: row.farm_steps,
     note: row.note,
+    points_program: row.points_program,
   };
 }
 
