@@ -1,4 +1,4 @@
-// The token radar's model, v4 (radar-4): one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model, v5 (radar-5): one snapshot of the protocol universe in, one ranked board out.
 //
 // The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and adds
 // every pre-token protocol below the watchlist floor the radar can rank: the early rows the radar
@@ -9,11 +9,11 @@
 // Implied value follows only from the snapshot's own figures, and every number in it is derived
 // from the snapshot at run time, never hardcoded. The base is a fitted curve, not a category
 // median: radar-2's category median was tested out of sample and lost to the curve (see
-// validateModel), so radar-3 and radar-4 rank on the curve plus the category's own effect:
+// validateModel), so radar-3, radar-4 and radar-5 rank on the curve plus the category's own effect:
 //
-//   ln(mcap) = intercept + slope x ln(TVL)   (ordinary least squares on the live comparables)
+//   ln(mcap) = intercept + slope x ln(TVL)   (median / L1 regression on the live comparables)
 //   curve_value  = exp(intercept + slope x ln(TVL))
-//   cat_mult     = exp(the category's median residual from the curve, shrunk toward 1)
+//   cat_mult     = exp(the category's trimmed-mean residual from the curve, shrunk toward 1)
 //   growth       = clamp(change_7d, -60, 120) per cent
 //   growth_mult  = 1 + (growth / 100) x GROWTH_WEIGHT
 //   maturity     = 0.6 + min(age_days, 1095) / 1095 x 0.4   (age_days unknown: 365)
@@ -86,7 +86,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -144,6 +144,9 @@ export interface BoardRow {
   /** Whether the protocol runs a points program a farmer can join (null when the row has no
    * researched plan). The dashboard filters on this. */
   points_program: 'yes' | 'no' | 'unknown' | null;
+  /** What the whole farm plan costs and takes (total cost range, total active time, what is
+   * needed), or null when the row has no summary. The detail view shows it above the steps. */
+  farm_summary: string | null;
 }
 
 /** The dashboard's compact view of one row, with farm plans generated in the page. */
@@ -171,6 +174,7 @@ export interface RadarRow {
   farm_steps: string[];
   note: string | null;
   points_program: 'yes' | 'no' | 'unknown' | null;
+  farm_summary: string | null;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -312,7 +316,11 @@ function ols(xs: number[], ys: number[]): { a: number; b: number; r2: number } {
   return { a, b, r2 };
 }
 
-/** The fitted curve: ln(mcap) = intercept + slope x ln(TVL), on the live comparables. */
+/** The fitted curve: ln(mcap) = intercept + slope x ln(TVL), on the live comparables. The fit is
+ * a median (L1) regression — iteratively reweighted least squares, a fixed 20 rounds from the
+ * least-squares line — so one protocol with an extreme market cap cannot drag the line the way a
+ * least-squares fit lets it. R² is the share of log-market-cap variance the line explains
+ * (1 - residual sum of squares / total sum of squares), computed for this line. */
 export interface CurveFit {
   intercept: number;
   slope: number;
@@ -321,17 +329,44 @@ export interface CurveFit {
 }
 
 export function curveFit(live: SnapshotProtocol[]): CurveFit {
-  const { a, b, r2 } = ols(
-    live.map((p) => Math.log(p.tvl_usd)),
-    live.map((p) => Math.log(p.mcap_usd!)),
-  );
-  return { intercept: a, slope: b, r2, n: live.length };
+  const xs = live.map((p) => Math.log(p.tvl_usd));
+  const ys = live.map((p) => Math.log(p.mcap_usd!));
+  let { a, b } = ols(xs, ys);
+  for (let it = 0; it < 20; it++) {
+    const w = ys.map((y, i) => 1 / Math.max(0.05, Math.abs(y - (a + b * xs[i]!))));
+    const sw = w.reduce((s, v) => s + v, 0);
+    const mx = xs.reduce((s, x, i) => s + w[i]! * x, 0) / sw;
+    const my = ys.reduce((s, y, i) => s + w[i]! * y, 0) / sw;
+    let sxx = 0;
+    let sxy = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const dx = xs[i]! - mx;
+      const dy = ys[i]! - my;
+      sxx += w[i]! * dx * dx;
+      sxy += w[i]! * dx * dy;
+    }
+    const nb = sxx === 0 ? b : sxy / sxx;
+    b = nb;
+    a = my - b * mx;
+  }
+  const my = ys.reduce((s, v) => s + v, 0) / ys.length;
+  let ssRes = 0;
+  let ssTot = 0;
+  for (let i = 0; i < ys.length; i++) {
+    ssRes += (ys[i]! - (a + b * xs[i]!)) ** 2;
+    ssTot += (ys[i]! - my) ** 2;
+  }
+  return { intercept: a, slope: b, r2: ssTot === 0 ? 0 : 1 - ssRes / ssTot, n: live.length };
 }
 
-/** A category's adjustment to the curve: the median of its live comparables' residuals
+/** A category's adjustment to the curve: the trimmed mean of its live comparables' residuals
  * (ln actual mcap minus ln curve value), shrunk toward zero with the model's shrink_k, so a
  * category with one or two comparables barely moves the curve and a category with none leaves it
- * alone. Returned as a log adjustment; exponentiate it for the multiplier. */
+ * alone. Trimmed means the highest and lowest residual in the category are set aside before the
+ * mean is taken (a category with two or fewer comparables uses all of them): a single extreme
+ * protocol cannot drag its whole category the way a plain mean lets it, while the mean still
+ * uses more of the category's evidence than a median. The five-fold test showed the trimmed mean
+ * predicts best out of sample. Returned as a log adjustment; exponentiate it for the multiplier. */
 export function categoryAdjustments(live: SnapshotProtocol[], fit: CurveFit, model: ModelConstants): Map<string, number> {
   const byCat = new Map<string, number[]>();
   for (const p of live) {
@@ -342,7 +377,9 @@ export function categoryAdjustments(live: SnapshotProtocol[], fit: CurveFit, mod
   }
   const adj = new Map<string, number>();
   for (const [cat, rs] of byCat) {
-    adj.set(cat, (rs.length * median(rs)) / (rs.length + model.shrink_k));
+    const trimmed = rs.length <= 2 ? rs : [...rs].sort((a, b) => a - b).slice(1, -1);
+    const meanRes = trimmed.reduce((s, v) => s + v, 0) / trimmed.length;
+    adj.set(cat, (rs.length * meanRes) / (rs.length + model.shrink_k));
   }
   return adj;
 }
@@ -614,6 +651,9 @@ interface ResearchedPlan {
   /** Whether the protocol runs a points program a farmer can join. The watchlist file records
    * this as a sentence; the early files record "yes" | "no" | "unknown". pointsProgram() normalises it. */
   points_program?: string;
+  /** A short summary of what the whole farm plan costs and takes (total cost range, total active
+   * time, what is needed), written by the research session. Only the top rows carry one. */
+  farm_summary?: string;
 }
 
 /**
@@ -829,6 +869,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     farm_steps: farmSteps(s.p, s.age).map(stepText),
     note: RESEARCHED.get(s.p.slug)?.notes ?? null,
     points_program: pointsProgram(s.p.slug),
+    farm_summary: RESEARCHED.get(s.p.slug)?.farm_summary ?? null,
   }));
 }
 
@@ -875,6 +916,7 @@ export function radarRow(row: BoardRow): RadarRow {
     farm_steps: row.farm_steps,
     note: row.note,
     points_program: row.points_program,
+    farm_summary: row.farm_summary,
   };
 }
 
