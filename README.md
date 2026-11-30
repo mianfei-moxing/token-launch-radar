@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/mianfei-moxing/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/mianfei-moxing/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Token Radar ranks the 40 pre-token protocols on DefiLlama's watchlist — plus 160 early pre-token protocols below the $50M floor — by an implied token value derived from the sealed snapshot's own figures, and gives every row a concrete farm plan with costs and times.
+Token Radar ranks the 40 pre-token protocols on DefiLlama's watchlist — plus every rankable pre-token protocol below the $50M floor (186 in this snapshot) — by an implied token value derived from the sealed snapshot's own figures, and gives every row a concrete farm plan with costs and times. The value model is a fitted log-log curve of market cap on TVL plus a shrunk category adjustment, chosen by a five-fold out-of-sample test of seven methods, and every row carries a bootstrap p10-p90 range.
 
 ## Run it
 
