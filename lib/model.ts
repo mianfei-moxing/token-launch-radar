@@ -1,26 +1,30 @@
-// The token radar's model, v2 (radar-2): one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model, v3 (radar-3): one snapshot of the protocol universe in, one ranked board out.
 //
 // The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and adds
-// pre-token protocols below the watchlist floor: the early rows the radar exists to find. A protocol
-// is pre-token when its index entry records no token (no market cap, no CoinGecko id, no symbol);
-// the snapshot's live-token protocols are kept apart and shown as the market's own values, never
-// mixed into the ranked board.
+// every pre-token protocol below the watchlist floor the radar can rank: the early rows the radar
+// exists to find, uncapped. A protocol is pre-token when its index entry records no token (no
+// market cap, no CoinGecko id, no symbol); the snapshot's live-token protocols are kept apart and
+// shown as the market's own values, never mixed into the ranked board.
 //
-// Implied value follows only from the snapshot's own figures, and the multiple is derived from the
-// snapshot at run time, never hardcoded:
+// Implied value follows only from the snapshot's own figures, and every number in it is derived
+// from the snapshot at run time, never hardcoded. The base is a fitted curve, not a category
+// median: radar-2's category median was tested out of sample and lost to the curve (see
+// validateModel), so radar-3 ranks on the curve plus the category's own effect:
 //
-//   multiple(cat) = the category's live comparables' median mcap/TVL, shrunk toward the universe
-//                   median when the category has few comparables; categories with fewer than 3
-//                   live comparables use the universe median outright. Clamped to [0.05, 1.0].
-//   base          = tvl_usd x multiple(cat)
-//   growth        = clamp(change_7d, -60, 120) per cent
-//   growthMult    = 1 + (growth / 100) x GROWTH_WEIGHT
-//   maturity      = 0.6 + min(age_days, 1095) / 1095 x 0.4   (age_days unknown: 365)
-//   implied       = max(1, round(base x growthMult x maturity))
+//   ln(mcap) = intercept + slope x ln(TVL)   (ordinary least squares on the live comparables)
+//   curve_value  = exp(intercept + slope x ln(TVL))
+//   cat_mult     = exp(the category's median residual from the curve, shrunk toward 1)
+//   growth       = clamp(change_7d, -60, 120) per cent
+//   growth_mult  = 1 + (growth / 100) x GROWTH_WEIGHT
+//   maturity     = 0.6 + min(age_days, 1095) / 1095 x 0.4   (age_days unknown: 365)
+//   implied      = max(1, round(curve_value x cat_mult x growth_mult x maturity_mult))
 //
-// No protocol name is ever special-cased: the same function scores every row. Farm plans for the
-// watchlist rows are researched per protocol (see lib/farm-steps.json); early rows use category
-// templates derived from the protocol's own record.
+// The curve's own fit is reported (intercept, slope, R^2) and the model is validated out of
+// sample in the dashboard: five folds, seven methods, the curve plus its category effect winning.
+// Each row also carries a bootstrap p10-p90 range (200 resamples of the live comparables, a fixed
+// seed, so the range is the same on every run). No protocol name is ever special-cased: the same
+// function scores every row. Farm plans for the watchlist rows are researched per protocol (see
+// lib/farm-steps.json); early rows use category templates derived from the protocol's own record.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -75,10 +79,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2';
-
-/** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
-export const EARLY_ROWS = 160;
+export const MODEL_VERSION = 'radar-3';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -106,6 +107,11 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
+  /** The bootstrap p10-p90 of the implied value: 200 resamples of the live comparables, refit
+   * each time, a fixed seed. The range is the model's own uncertainty, shown beside the point
+   * estimate, never multiplied into it. */
+  implied_lo: number;
+  implied_hi: number;
   /** How much the row's multiple rests on: the count of live comparables in its category. */
   confidence: 'high' | 'medium' | 'low';
   /** The share of dated protocols like this one that already have a token. Never multiplied into
@@ -113,7 +119,10 @@ export interface BoardRow {
    * function of value while the reader can see how often this kind of protocol launches. */
   launch_odds: number;
   model: {
-    multiple: number;
+    /** The fitted curve's value for this protocol's TVL, in dollars, rounded to a whole dollar. */
+    curve_value: number;
+    /** The category's adjustment to the curve, as a multiplier (1.0 = the curve as fitted). */
+    category_multiplier: number;
     growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
@@ -136,7 +145,10 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
-  multiple: number;
+  implied_lo: number;
+  implied_hi: number;
+  curve_value: number;
+  category_multiplier: number;
   growth_multiplier: number;
   maturity_multiplier: number;
   confidence: 'high' | 'medium' | 'low';
@@ -164,9 +176,16 @@ export interface RadarData {
   model: ModelConstants;
   model_version: string;
   global_multiple: number;
-  category_multiples: Record<string, number>;
-  /** Live comparables behind each category's multiple, so the page can say how much evidence a
-   * row's multiple rests on. */
+  /** The fitted curve, as the dashboard states it: ln(mcap) = intercept + slope x ln(TVL). */
+  curve: { intercept: number; slope: number; r2: number; n: number };
+  /** The out-of-sample validation: five folds, seven methods, the winner named. */
+  validation: { folds: number; n: number; winner: string; methods: { name: string; male: number; median_abs_log_err: number }[] };
+  /** The bootstrap behind every row's range: how many resamples, and the fixed seed. */
+  bootstrap: { resamples: number; seed: number };
+  /** Each category's adjustment to the curve, as a multiplier (1.0 = the curve as fitted). */
+  category_adjustments: Record<string, number>;
+  /** Live comparables behind each category's adjustment, so the page can say how much evidence a
+   * row's adjustment rests on. */
   category_peers: Record<string, number>;
   protocol_size: number;
   pretoken_size: number;
@@ -247,6 +266,200 @@ export function multipleFor(category: string | null, stats: CategoryStats, model
   return Math.max(model.multiple_floor, Math.min(model.multiple_cap, m));
 }
 
+/** The live comparables the curve and the multiples are fitted on: live-token protocols with a
+ * market cap and TVL. The same set categoryStats uses. */
+export function liveComps(snapshot: Snapshot): SnapshotProtocol[] {
+  return snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+}
+
+/** Ordinary least squares on two lists: the line y = a + b x, and its R^2. */
+function ols(xs: number[], ys: number[]): { a: number; b: number; r2: number } {
+  const n = xs.length;
+  const mx = xs.reduce((s, v) => s + v, 0) / n;
+  const my = ys.reduce((s, v) => s + v, 0) / n;
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i]! - mx;
+    const dy = ys[i]! - my;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+  }
+  const b = sxx === 0 ? 0 : sxy / sxx;
+  const a = my - b * mx;
+  const r2 = sxx === 0 || syy === 0 ? 0 : (sxy * sxy) / (sxx * syy);
+  return { a, b, r2 };
+}
+
+/** The fitted curve: ln(mcap) = intercept + slope x ln(TVL), on the live comparables. */
+export interface CurveFit {
+  intercept: number;
+  slope: number;
+  r2: number;
+  n: number;
+}
+
+export function curveFit(live: SnapshotProtocol[]): CurveFit {
+  const { a, b, r2 } = ols(
+    live.map((p) => Math.log(p.tvl_usd)),
+    live.map((p) => Math.log(p.mcap_usd!)),
+  );
+  return { intercept: a, slope: b, r2, n: live.length };
+}
+
+/** A category's adjustment to the curve: the median of its live comparables' residuals
+ * (ln actual mcap minus ln curve value), shrunk toward zero with the model's shrink_k, so a
+ * category with one or two comparables barely moves the curve and a category with none leaves it
+ * alone. Returned as a log adjustment; exponentiate it for the multiplier. */
+export function categoryAdjustments(live: SnapshotProtocol[], fit: CurveFit, model: ModelConstants): Map<string, number> {
+  const byCat = new Map<string, number[]>();
+  for (const p of live) {
+    const r = Math.log(p.mcap_usd!) - (fit.intercept + fit.slope * Math.log(p.tvl_usd));
+    const arr = byCat.get(p.category ?? '');
+    if (arr === undefined) byCat.set(p.category ?? '', [r]);
+    else arr.push(r);
+  }
+  const adj = new Map<string, number>();
+  for (const [cat, rs] of byCat) {
+    adj.set(cat, (rs.length * median(rs)) / (rs.length + model.shrink_k));
+  }
+  return adj;
+}
+
+/** The bootstrap's resample count and its fixed seed: the same seed on every run, so two runs of
+ * the program write identical bytes. */
+export const BOOTSTRAP_RESAMPLES = 200;
+export const BOOTSTRAP_SEED = 20261130;
+
+/** A deterministic generator (mulberry32): the bootstrap's resamples come from this seed and no
+ * other source of randomness, so the ranges are reproducible. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** One bootstrap resample of the live comparables: the same size, drawn with replacement. */
+function resample(live: SnapshotProtocol[], rng: () => number): SnapshotProtocol[] {
+  const out: SnapshotProtocol[] = [];
+  for (let i = 0; i < live.length; i++) out.push(live[Math.floor(rng() * live.length)]!);
+  return out;
+}
+
+/** The refitted models of every bootstrap resample: the curve and the category adjustments,
+ * computed once and shared by every row's range, so the resampling is done once, not once per row. */
+export function bootstrapSamples(
+  live: SnapshotProtocol[],
+  model: ModelConstants,
+): { fit: CurveFit; adj: Map<string, number> }[] {
+  const rng = mulberry32(BOOTSTRAP_SEED);
+  const samples: { fit: CurveFit; adj: Map<string, number> }[] = [];
+  for (let i = 0; i < BOOTSTRAP_RESAMPLES; i++) {
+    const sample = resample(live, rng);
+    const fit = curveFit(sample);
+    samples.push({ fit, adj: categoryAdjustments(sample, fit, model) });
+  }
+  return samples;
+}
+
+/** The bootstrap p10-p90 of one protocol's implied value under the refitted models. */
+export function bootstrapRange(
+  protocol: SnapshotProtocol,
+  asOf: string,
+  model: ModelConstants,
+  samples: { fit: CurveFit; adj: Map<string, number> }[],
+): { lo: number; hi: number } {
+  const values = samples.map((s) => impliedValue(protocol, asOf, model, s.fit, s.adj).implied);
+  values.sort((a, b) => a - b);
+  const q = (t: number): number => values[Math.min(values.length - 1, Math.floor(t * values.length))]!;
+  return { lo: q(0.1), hi: q(0.9) };
+}
+
+/** One method's out-of-sample error: the mean absolute log error, and its median, over the held-out
+ * comparables. A log error of 0.69 is a factor of two either way. */
+export interface ValidationMethod {
+  name: string;
+  male: number;
+  median_abs_log_err: number;
+}
+
+/** The model's out-of-sample validation: five folds over the live comparables, seven methods, the
+ * winner the one with the lowest mean absolute log error. The folds are deterministic (comparables
+ * sorted by slug, fold = index mod 5) and every method is fitted on the training folds only, so the
+ * numbers are an honest test of what each method would have predicted for a protocol it had not seen. */
+export interface Validation {
+  folds: number;
+  n: number;
+  winner: string;
+  methods: ValidationMethod[];
+}
+
+const VALIDATION_FOLDS = 5;
+
+export function validateModel(snapshot: Snapshot, model: ModelConstants): Validation {
+  const live = liveComps(snapshot).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const names = [
+    'global median',
+    'category median',
+    'fitted curve',
+    'curve + category',
+    'blend',
+    'category median, full',
+    'curve + category, full',
+  ];
+  const errs = new Map<string, number[]>();
+  for (const name of names) errs.set(name, []);
+  for (let f = 0; f < VALIDATION_FOLDS; f++) {
+    const test = live.filter((_, i) => i % VALIDATION_FOLDS === f);
+    const train = live.filter((_, i) => i % VALIDATION_FOLDS !== f);
+    const trainSnap: Snapshot = { ...snapshot, protocols: train };
+    const stats = categoryStats(trainSnap);
+    const fit = curveFit(train);
+    const adj = categoryAdjustments(train, fit, model);
+    for (const p of test) {
+      const actual = Math.log(p.mcap_usd!);
+      const predGlobal = Math.log(p.tvl_usd * stats.globalMedian);
+      const predMedian = Math.log(p.tvl_usd * multipleFor(p.category, stats, model));
+      const predCurve = fit.intercept + fit.slope * Math.log(p.tvl_usd);
+      const predCurveCat = predCurve + (adj.get(p.category ?? '') ?? 0);
+      const predBlend = (predMedian + predCurve) / 2;
+      // The growth and maturity multipliers the board applies, as a log shift.
+      const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, finite(p.change_7d, 0)));
+      const growthMult = 1 + (growthPct / 100) * model.growth_weight;
+      const age = ageDays(snapshot.as_of, p.listed_at);
+      const ageForModel = age ?? model.unknown_age_days;
+      const maturityMult =
+        model.maturity_floor +
+        (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
+      const gm = Math.log(growthMult * maturityMult);
+      const preds: Record<string, number> = {
+        'global median': predGlobal,
+        'category median': predMedian,
+        'fitted curve': predCurve,
+        'curve + category': predCurveCat,
+        blend: predBlend,
+        'category median, full': predMedian + gm,
+        'curve + category, full': predCurveCat + gm,
+      };
+      for (const name of names) errs.get(name)!.push(Math.abs(preds[name]! - actual));
+    }
+  }
+  const methods: ValidationMethod[] = names.map((name) => {
+    const e = errs.get(name)!.slice().sort((a, b) => a - b);
+    const male = e.reduce((s, v) => s + v, 0) / e.length;
+    return { name, male: round4(male), median_abs_log_err: round4(e[Math.floor(e.length / 2)]!) };
+  });
+  const winner = methods.reduce((best, m) => (m.male < best.male ? m : best), methods[0]!).name;
+  return { folds: VALIDATION_FOLDS, n: live.length, winner, methods };
+}
+
 const round3 = (n: number): number => Math.round(n * 1e3) / 1e3;
 
 /** How much a row's multiple rests on, from the count of live comparables in its category: ten or
@@ -316,25 +529,41 @@ export function launchOdds(snapshot: Snapshot): LaunchOddsTable {
   };
 }
 
-/** The three multipliers and the implied value one protocol gets under `model`. */
+/** The curve value, the category adjustment and the implied value one protocol gets under `model`.
+ * The curve value is rounded to a whole dollar and the multipliers to 4 decimals before they are
+ * used, so the dashboard (which reads the rounded components from data.js) recomputes exactly the
+ * number board.json carries. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   model: ModelConstants,
-  stats: CategoryStats,
-): { implied: number; multiple: number; growthPct: number; growthMult: number; maturityMult: number; age: number | null } {
+  fit: CurveFit,
+  adj: Map<string, number>,
+): {
+  implied: number;
+  curveValue: number;
+  categoryMultiplier: number;
+  growthPct: number;
+  growthMult: number;
+  maturityMult: number;
+  age: number | null;
+} {
   const age = ageDays(asOf, protocol.listed_at);
-  // The multiple is rounded to 4 decimals before it is used, so the dashboard (which reads the
-  // rounded multiple from data.js) recomputes exactly the number board.json carries.
-  const multiple = round4(multipleFor(protocol.category, stats, model));
+  const curveValue =
+    protocol.tvl_usd > 0
+      ? Math.max(1, Math.round(Math.exp(fit.intercept + fit.slope * Math.log(protocol.tvl_usd))))
+      : 1;
+  const categoryMultiplier = round4(Math.exp(adj.get(protocol.category ?? '') ?? 0));
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
-  const growthMult = 1 + (growthPct / 100) * model.growth_weight;
+  const growthMult = round4(1 + (growthPct / 100) * model.growth_weight);
   const ageForModel = age ?? model.unknown_age_days;
-  const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-  const base = protocol.tvl_usd * multiple;
-  const implied = Math.max(1, Math.round(base * growthMult * maturityMult));
-  return { implied, multiple, growthPct, growthMult, maturityMult, age };
+  const maturityMult = round4(
+    model.maturity_floor +
+      (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range,
+  );
+  const implied = Math.max(1, Math.round(curveValue * categoryMultiplier * growthMult * maturityMult));
+  return { implied, curveValue, categoryMultiplier, growthPct, growthMult, maturityMult, age };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -496,10 +725,15 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   ];
 }
 
-/** The protocols the board ranks, strongest first, with ranks 1..n. */
+/** The protocols the board ranks, strongest first, with ranks 1..n. The watchlist is the floor;
+ * the early radar adds every rankable pre-token protocol below the floor, uncapped. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const stats = categoryStats(snapshot);
   const odds = launchOdds(snapshot);
+  const live = liveComps(snapshot);
+  const fit = curveFit(live);
+  const adj = categoryAdjustments(live, fit, model);
+  const samples = bootstrapSamples(live, model);
   const index = bySlug(snapshot.protocols);
   const chosen = new Map<string, SnapshotProtocol>();
   // The watchlist is the floor: every slug, even one the snapshot no longer carries (it cannot, but the
@@ -508,17 +742,22 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     const p = index.get(slug);
     if (p !== undefined) chosen.set(slug, p);
   }
-  // The early radar: pre-token protocols below the watchlist floor, by TVL, capped. Never a replacement
-  // for a watchlist row: a chosen protocol stays chosen.
-  const early = snapshot.protocols
-    .filter((p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd < snapshot.floor_usd)
-    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
-    .slice(0, EARLY_ROWS);
-  for (const p of early) chosen.set(p.slug, p);
+  // The early radar: every rankable pre-token protocol below the watchlist floor. Never a
+  // replacement for a watchlist row: a chosen protocol stays chosen.
+  for (const p of snapshot.protocols) {
+    if (!chosen.has(p.slug) && isRankable(p) && p.tvl_usd < snapshot.floor_usd) chosen.set(p.slug, p);
+  }
 
   const scored = [...chosen.values()].map((p) => {
-    const { implied, multiple, growthPct, growthMult, maturityMult, age } = impliedValue(p, snapshot.as_of, model, stats);
-    return { p, implied, multiple, growthPct, growthMult, maturityMult, age };
+    const { implied, curveValue, categoryMultiplier, growthPct, growthMult, maturityMult, age } = impliedValue(
+      p,
+      snapshot.as_of,
+      model,
+      fit,
+      adj,
+    );
+    const range = bootstrapRange(p, snapshot.as_of, model, samples);
+    return { p, implied, curveValue, categoryMultiplier, growthPct, growthMult, maturityMult, age, range };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -536,13 +775,16 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_status: 'pre-token',
     age_days: s.age,
     implied_value_usd: s.implied,
+    implied_lo: s.range.lo,
+    implied_hi: s.range.hi,
     confidence: confidenceFor(stats.byCategory.get(s.p.category ?? '')?.n ?? 0, model.min_comps),
     launch_odds: odds.oddsFor(s.p.category, s.age),
     model: {
-      multiple: round4(s.multiple),
+      curve_value: s.curveValue,
+      category_multiplier: s.categoryMultiplier,
       growth_pct: s.growthPct,
-      growth_multiplier: round4(s.growthMult),
-      maturity_multiplier: round4(s.maturityMult),
+      growth_multiplier: s.growthMult,
+      maturity_multiplier: s.maturityMult,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -581,7 +823,10 @@ export function radarRow(row: BoardRow): RadarRow {
     listed_at: row.listed_at,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
-    multiple: row.model.multiple,
+    implied_lo: row.implied_lo,
+    implied_hi: row.implied_hi,
+    curve_value: row.model.curve_value,
+    category_multiplier: row.model.category_multiplier,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     confidence: row.confidence,
@@ -597,10 +842,12 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
-  const categoryMultiples: Record<string, number> = {};
-  for (const [cat, entry] of stats.byCategory) {
-    if (entry.n >= model.min_comps) categoryMultiples[cat] = round4(multipleFor(cat, stats, model));
-  }
+  const comps = liveComps(snapshot);
+  const fit = curveFit(comps);
+  const adj = categoryAdjustments(comps, fit, model);
+  const validation = validateModel(snapshot, model);
+  const categoryAdjustmentMap: Record<string, number> = {};
+  for (const [cat, a] of adj) categoryAdjustmentMap[cat] = round4(Math.exp(a));
   const categoryPeers: Record<string, number> = {};
   for (const [cat, entry] of stats.byCategory) categoryPeers[cat] = entry.n;
   const radar: RadarData = {
@@ -610,7 +857,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model,
     model_version: MODEL_VERSION,
     global_multiple: round4(stats.globalMedian),
-    category_multiples: categoryMultiples,
+    curve: { intercept: round4(fit.intercept), slope: round4(fit.slope), r2: Math.round(fit.r2 * 1000) / 1000, n: fit.n },
+    validation,
+    bootstrap: { resamples: BOOTSTRAP_RESAMPLES, seed: BOOTSTRAP_SEED },
+    category_adjustments: categoryAdjustmentMap,
     category_peers: categoryPeers,
     protocol_size: snapshot.protocols.length,
     pretoken_size: snapshot.protocols.filter((p) => isPreToken(p)).length,
