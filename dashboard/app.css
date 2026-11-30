@@ -95,6 +95,19 @@ a { color: var(--accent); }
 .fact span { color: var(--muted); font-size: 13px; }
 .fact b { font-family: var(--font-num); font-size: 15px; font-weight: 500; }
 
+/* ---- KPI strip ----------------------------------------------------------------------- */
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s4);
+  padding: var(--s4) 0;
+  border-top: 1px solid var(--border);
+}
+.kpi { display: grid; gap: 2px; }
+.kpi span { color: var(--muted); font-size: 13px; }
+.kpi b { font-family: var(--font-num); font-size: 18px; font-weight: 500; }
+
 /* ---- filters ------------------------------------------------------------------------- */
 
 .controls {
@@ -189,6 +202,13 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 8%
 .mult-bar { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--border) 60%, var(--surface)); overflow: hidden; }
 .mult-bar i { display: block; height: 100%; background: var(--accent); }
 .mult b { font-family: var(--font-num); font-weight: 500; text-align: right; }
+.model h3 { margin-top: var(--s3); }
+.valid { width: 100%; border-collapse: collapse; font-size: 13px; }
+.valid th, .valid td { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--border); text-align: left; }
+.valid th { color: var(--muted); font-size: 12px; font-weight: 500; }
+.valid tbody tr { cursor: default; }
+.valid tbody tr:hover { background: none; }
+.valid tr.winner td { font-weight: 600; color: var(--accent); }
 
 /* ---- detail drawer ------------------------------------------------------------------- */
 
@@ -241,6 +261,7 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 8%
   .shell { padding: var(--s4); }
   .lede { grid-template-columns: 1fr; gap: var(--s4); }
   .facts { border-left: 0; border-top: 1px solid var(--border); padding-left: 0; padding-top: var(--s4); }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .field input { min-width: 0; width: 100%; }
   .mult { grid-template-columns: 120px 1fr 48px; }
 }
