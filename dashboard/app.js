@@ -361,7 +361,7 @@
         onclick: () => showProtocol(r.slug),
         onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showProtocol(r.slug); } },
       },
-        h('td', { class: 'num', text: String(r.rank) }),
+        h('td', { class: 'num rank', text: String(r.rank) }),
         h('td', null, h('div', { class: 'name' }, h('b', { text: r.name }), h('span', { class: 'sub', text: chainLabel(r) }))),
         h('td', { class: 'num', text: money(r.tvl_usd) }),
         h('td', { class: 'num ' + growthClass, text: growth }),
@@ -513,7 +513,7 @@
             onclick: () => showProtocol(r.slug),
             onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showProtocol(r.slug); } },
           },
-            h('td', { class: 'num', text: String(r.rank) }),
+            h('td', { class: 'num rank', text: String(r.rank) }),
             h('td', null, h('div', { class: 'name' }, h('b', { text: r.name }), h('span', { class: 'sub', text: chainLabel(r) }))),
             h('td', { class: 'num', text: money(r.expected_value_usd) }),
             h('td', { class: 'num', text: money(r.implied_value_usd) }),
@@ -663,7 +663,7 @@
         h('p', { text: row.note }),
       ));
     }
-    dialog.appendChild(h('section', { class: 'detail-section' },
+    dialog.appendChild(h('section', { class: 'detail-section farm' },
       h('h3', { text: 'Farm plan' }),
       row.farm_summary ? h('p', { class: 'sub', text: 'What the whole plan costs and takes: ' + row.farm_summary }) : null,
       h('ol', { class: 'steps' }, steps.map((s) => {
