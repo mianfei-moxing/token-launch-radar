@@ -306,6 +306,7 @@
     points.addEventListener('change', () => { view.points = points.value; render(); });
     const pre = h('button', { type: 'button', 'aria-pressed': view.tab === 'pre-token' ? 'true' : 'false', text: 'Pre-token', onclick: () => { view.tab = 'pre-token'; render(); } });
     const live = h('button', { type: 'button', 'aria-pressed': view.tab === 'live' ? 'true' : 'false', text: 'Live token', onclick: () => { view.tab = 'live'; render(); } });
+    const cats = h('button', { type: 'button', 'aria-pressed': view.tab === 'categories' ? 'true' : 'false', text: 'Categories', onclick: () => { view.tab = 'categories'; render(); } });
     const csv = h('button', { type: 'button', text: 'Download CSV', onclick: downloadCsv });
     return h('div', { class: 'controls' },
       h('div', { class: 'field' }, h('label', { for: 'q', text: 'Search' }), search),
@@ -313,9 +314,9 @@
       h('div', { class: 'field' }, h('label', { for: 'confidence', text: 'Confidence' }), conf),
       h('div', { class: 'field' }, h('label', { for: 'odds', text: 'Launch odds' }), odds),
       h('div', { class: 'field' }, h('label', { for: 'points', text: 'Points program' }), points),
-      h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Token status' }), h('div', { class: 'tabs' }, pre, live)),
+      h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Token status' }), h('div', { class: 'tabs' }, pre, live, cats)),
       csv,
-      h('span', { class: 'count', text: view.tab === 'pre-token' ? visibleRows().length + ' rows shown' : DATA.live.length + ' live-token protocols' }),
+      h('span', { class: 'count', text: view.tab === 'pre-token' ? visibleRows().length + ' rows shown' : view.tab === 'live' ? DATA.live.length + ' live-token protocols' : new Set(DATA.rows.map((r) => r.category || 'Other')).size + ' categories' }),
     );
   }
 
@@ -423,6 +424,106 @@
     );
   }
 
+  /** The category view: the board's implied value added up per category, with a bar chart of
+   * the top categories and a table of rows, totals, medians and top protocol. Computed from the
+   * board, never a hardcoded list. Selecting a category filters the board to it. */
+  function categoryView() {
+    const byCat = new Map();
+    for (const r of DATA.rows) {
+      const key = r.category || 'Other';
+      const entry = byCat.get(key) || { name: key, rows: [], total: 0 };
+      entry.rows.push(r);
+      entry.total += r.implied_value_usd;
+      byCat.set(key, entry);
+    }
+    const cats = [...byCat.values()].map((c) => {
+      const vals = c.rows.map((r) => r.implied_value_usd).sort((a, b) => a - b);
+      const median = vals.length % 2 === 1
+        ? vals[Math.floor(vals.length / 2)]
+        : (vals[vals.length / 2 - 1] + vals[vals.length / 2]) / 2;
+      const top = c.rows.reduce((a, b) => (b.implied_value_usd > a.implied_value_usd ? b : a));
+      return { name: c.name, n: c.rows.length, total: c.total, median, top };
+    }).sort((a, b) => b.total - a.total);
+    const top8 = cats.slice(0, 8);
+    const max = top8.length ? top8[0].total : 1;
+    const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const rowH = 30;
+    const bars = top8.map((c, i) => {
+      const y = 8 + i * rowH;
+      const w = Math.max(2, Math.round((c.total / max) * 380));
+      const label = c.name.length > 22 ? c.name.slice(0, 21) + '…' : c.name;
+      return `<text x="0" y="${y + 13}" font-size="12" fill="#16211c">${esc(label)}</text>`
+        + `<rect x="150" y="${y}" width="${w}" height="16" rx="3" fill="#0f7a5a"/>`
+        + `<text x="${156 + w}" y="${y + 13}" font-size="12" fill="#5f6f67">${money(c.total)}</text>`;
+    }).join('');
+    const chart = `<svg viewBox="0 0 640 ${top8.length * rowH + 8}" width="100%" role="img" aria-label="Top categories by total implied value" style="display:block">${bars}</svg>`;
+    return h('div', { class: 'panel' },
+      h('h2', { text: 'Where the value sits, by category' }),
+      h('p', { class: 'sub', text: 'The board\u2019s implied value added up per category. A category with one giant protocol reads differently from one with many medium ones, so the table shows the row count and the median beside the total. Select a category to filter the board to it.' }),
+      h('div', { class: 'chart', html: chart }),
+      h('div', { class: 'table-wrap' },
+        h('table', null,
+          h('caption', { class: 'sub', text: 'Categories by total implied value.' }),
+          h('thead', null, h('tr', null,
+            h('th', { scope: 'col', text: 'Category' }),
+            h('th', { scope: 'col', text: 'Rows' }),
+            h('th', { scope: 'col', text: 'Total implied value' }),
+            h('th', { scope: 'col', text: 'Median row' }),
+            h('th', { scope: 'col', text: 'Top protocol' }),
+          )),
+          h('tbody', null, cats.map((c) => h('tr', {
+            tabindex: '0',
+            onclick: () => { view.category = c.name; view.tab = 'pre-token'; render(); },
+            onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); view.category = c.name; view.tab = 'pre-token'; render(); } },
+          },
+            h('td', null, h('b', { text: c.name })),
+            h('td', { class: 'num', text: String(c.n) }),
+            h('td', { class: 'num', text: money(c.total) }),
+            h('td', { class: 'num', text: money(c.median) }),
+            h('td', null, h('button', { type: 'button', class: 'linklike', text: c.top.name, onclick: (e) => { e.stopPropagation(); showProtocol(c.top.slug); } })),
+          ))),
+        ),
+      ),
+    );
+  }
+
+  /** Start here: the ten highest expected values among protocols with a points program — the
+   * rows where a farm is both valuable and joinable. Computed from the board. */
+  function startHere() {
+    const list = DATA.rows
+      .filter((r) => r.points_program === 'yes')
+      .sort((a, b) => b.expected_value_usd - a.expected_value_usd || b.implied_value_usd - a.implied_value_usd)
+      .slice(0, 10);
+    if (list.length === 0) return null;
+    return h('div', { class: 'panel' },
+      h('h2', { text: 'Start here' }),
+      h('p', { class: 'sub', text: 'The ten highest expected values among protocols with a points program: the rows where a farm is both valuable and joinable. Select a row for its model and farm plan.' }),
+      h('div', { class: 'table-wrap' },
+        h('table', null,
+          h('caption', { class: 'sub', text: 'Highest expected value with a points program.' }),
+          h('thead', null, h('tr', null,
+            h('th', { scope: 'col', text: 'Rank' }),
+            h('th', { scope: 'col', text: 'Protocol' }),
+            h('th', { scope: 'col', text: 'Expected value' }),
+            h('th', { scope: 'col', text: 'Implied value' }),
+            h('th', { scope: 'col', text: 'Launch odds' }),
+          )),
+          h('tbody', null, list.map((r) => h('tr', {
+            tabindex: '0',
+            onclick: () => showProtocol(r.slug),
+            onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showProtocol(r.slug); } },
+          },
+            h('td', { class: 'num', text: String(r.rank) }),
+            h('td', null, h('div', { class: 'name' }, h('b', { text: r.name }), h('span', { class: 'sub', text: chainLabel(r) }))),
+            h('td', { class: 'num', text: money(r.expected_value_usd) }),
+            h('td', { class: 'num', text: money(r.implied_value_usd) }),
+            h('td', { class: 'num', text: Math.round(r.launch_odds * 100) + '%' }),
+          ))),
+        ),
+      ),
+    );
+  }
+
   function modelView() {
     const m = DATA.model;
     const curve = DATA.curve || { intercept: 0, slope: 0, r2: 0, n: 0 };
@@ -464,7 +565,7 @@
       ),
       h('p', { class: 'sub', text: `The base is a fitted curve, not a category median. On the snapshot's ${curve.n} live comparables, ln(market cap) = ${curve.intercept} + ${curve.slope} x ln(TVL), R² = ${curve.r2}. The curve's value for a protocol's TVL is its starting point; the category's adjustment then moves it up or down. A curve value is a dollar figure, so it is rounded to a whole dollar, and the multipliers are rounded to 4 decimals, before they are multiplied: the page recomputes every row from the same rounded parts, so the number here is the number board.json carries.` }),
       h('h3', { text: 'Category adjustments' }),
-      h('p', { class: 'sub', text: `Each category's adjustment is its live comparables' median gap from the curve, shrunk toward 1.0 when the category has few comparables. Above 1.0 the curve undervalues the category; below 1.0 it overvalues it. The twelve strongest adjustments on the board are shown; the universe median market-cap-to-TVL is ${DATA.global_multiple}.` }),
+      h('p', { class: 'sub', text: `Each category's adjustment is its live comparables' trimmed-mean gap from the curve — the highest and lowest gap set aside, then the mean — shrunk toward 1.0 when the category has few comparables. Above 1.0 the curve undervalues the category; below 1.0 it overvalues it. The twelve strongest adjustments on the board are shown; the universe median market-cap-to-TVL is ${DATA.global_multiple}.` }),
       h('div', { class: 'mults' }, adjBars),
       h('h3', { text: 'Where the value sits' }),
       h('p', { class: 'sub', text: 'Each category and its share of the whole board implied value, with its row count. The board is not one category: the value is spread across the kinds of protocol that have not launched a token yet.' }),
@@ -564,6 +665,7 @@
     }
     dialog.appendChild(h('section', { class: 'detail-section' },
       h('h3', { text: 'Farm plan' }),
+      row.farm_summary ? h('p', { class: 'sub', text: 'What the whole plan costs and takes: ' + row.farm_summary }) : null,
       h('ol', { class: 'steps' }, steps.map((s) => {
         const at = s.indexOf(' Cost: ');
         const action = at >= 0 ? s.slice(0, at) : s;
@@ -587,7 +689,8 @@
     shell.appendChild(intro());
     shell.appendChild(filterBar());
     if (view.tab === 'pre-token') shell.appendChild(kpiStrip());
-    shell.appendChild(view.tab === 'pre-token' ? boardView() : liveView());
+    if (view.tab === 'pre-token') shell.appendChild(startHere());
+    shell.appendChild(view.tab === 'pre-token' ? boardView() : view.tab === 'live' ? liveView() : categoryView());
     if (view.tab === 'pre-token') shell.appendChild(modelView());
     mount.appendChild(shell);
     mount.setAttribute('aria-busy', 'false');
