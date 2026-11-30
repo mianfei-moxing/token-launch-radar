@@ -158,6 +158,12 @@ a { color: var(--accent); }
 /* ---- table --------------------------------------------------------------------------- */
 
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel); overflow: hidden; }
+.panel h2 { padding: var(--s4) var(--s4) 0; }
+.panel > p.sub { padding: var(--s2) var(--s4) 0; }
+.chart { padding: var(--s4) var(--s4) var(--s2); overflow-x: auto; }
+.chart svg { min-width: 520px; }
+.linklike { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; text-align: left; }
+.linklike:hover { text-decoration: underline; }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { padding: var(--s3); border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
