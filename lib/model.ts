@@ -1,4 +1,4 @@
-// The token radar's model, v3 (radar-3): one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model, v4 (radar-4): one snapshot of the protocol universe in, one ranked board out.
 //
 // The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and adds
 // every pre-token protocol below the watchlist floor the radar can rank: the early rows the radar
@@ -9,7 +9,7 @@
 // Implied value follows only from the snapshot's own figures, and every number in it is derived
 // from the snapshot at run time, never hardcoded. The base is a fitted curve, not a category
 // median: radar-2's category median was tested out of sample and lost to the curve (see
-// validateModel), so radar-3 ranks on the curve plus the category's own effect:
+// validateModel), so radar-3 and radar-4 rank on the curve plus the category's own effect:
 //
 //   ln(mcap) = intercept + slope x ln(TVL)   (ordinary least squares on the live comparables)
 //   curve_value  = exp(intercept + slope x ln(TVL))
@@ -19,12 +19,19 @@
 //   maturity     = 0.6 + min(age_days, 1095) / 1095 x 0.4   (age_days unknown: 365)
 //   implied      = max(1, round(curve_value x cat_mult x growth_mult x maturity_mult))
 //
-// The curve's own fit is reported (intercept, slope, R^2) and the model is validated out of
-// sample in the dashboard: five folds, seven methods, the curve plus its category effect winning.
-// Each row also carries a bootstrap p10-p90 range (200 resamples of the live comparables, a fixed
-// seed, so the range is the same on every run). No protocol name is ever special-cased: the same
-// function scores every row. Farm plans for the watchlist rows are researched per protocol (see
-// lib/farm-steps.json); early rows use category templates derived from the protocol's own record.
+// Radar-4 adds a second number beside the implied value: the expected value, the implied value
+// weighted by the launch odds (the share of dated protocols like this one that already have a
+// token). It is a reference column and a second sort, never the ranking: the board stays ranked by
+// implied value, so one clean function of value decides the order while the reader can see what
+// the value is worth once the chance of a launch is counted. The curve's own fit is reported
+// (intercept, slope, R^2) and the model is validated out of sample in the dashboard: five folds,
+// seven methods, the curve plus its category effect winning. Each row also carries a bootstrap
+// p10-p90 range (200 resamples of the live comparables, a fixed seed, so the range is the same on
+// every run), and the dashboard shows the live comparables behind each row's category adjustment.
+// No protocol name is ever special-cased: the same function scores every row. Farm plans for the
+// watchlist rows and for the thirty highest early rows are researched per protocol (see
+// lib/farm-steps.json); the remaining early rows use category templates derived from the
+// protocol's own record.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -79,7 +86,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-4';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -107,6 +114,10 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
+  /** The expected value: the implied value weighted by the launch odds, rounded to a whole
+   * dollar. A reference column and a second sort, never the ranking: the board stays ranked by
+   * implied value. */
+  expected_value_usd: number;
   /** The bootstrap p10-p90 of the implied value: 200 resamples of the live comparables, refit
    * each time, a fixed seed. The range is the model's own uncertainty, shown beside the point
    * estimate, never multiplied into it. */
@@ -145,6 +156,7 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
+  expected_value_usd: number;
   implied_lo: number;
   implied_hi: number;
   curve_value: number;
@@ -184,6 +196,9 @@ export interface RadarData {
   bootstrap: { resamples: number; seed: number };
   /** Each category's adjustment to the curve, as a multiplier (1.0 = the curve as fitted). */
   category_adjustments: Record<string, number>;
+  /** The live comparables behind each category's adjustment: the five largest by market cap,
+   * with their own multiple, so the detail view can show what an adjustment rests on. */
+  category_comps: Record<string, { name: string; mcap_usd: number; tvl_usd: number; multiple: number }[]>;
   /** Live comparables behind each category's adjustment, so the page can say how much evidence a
    * row's adjustment rests on. */
   category_peers: Record<string, number>;
@@ -757,7 +772,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       adj,
     );
     const range = bootstrapRange(p, snapshot.as_of, model, samples);
-    return { p, implied, curveValue, categoryMultiplier, growthPct, growthMult, maturityMult, age, range };
+    const launchOdds = odds.oddsFor(p.category, age);
+    return { p, implied, curveValue, categoryMultiplier, growthPct, growthMult, maturityMult, age, range, launchOdds };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -775,10 +791,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_status: 'pre-token',
     age_days: s.age,
     implied_value_usd: s.implied,
+    expected_value_usd: Math.max(1, Math.round(s.implied * s.launchOdds)),
     implied_lo: s.range.lo,
     implied_hi: s.range.hi,
     confidence: confidenceFor(stats.byCategory.get(s.p.category ?? '')?.n ?? 0, model.min_comps),
-    launch_odds: odds.oddsFor(s.p.category, s.age),
+    launch_odds: s.launchOdds,
     model: {
       curve_value: s.curveValue,
       category_multiplier: s.categoryMultiplier,
@@ -823,6 +840,7 @@ export function radarRow(row: BoardRow): RadarRow {
     listed_at: row.listed_at,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
+    expected_value_usd: row.expected_value_usd,
     implied_lo: row.implied_lo,
     implied_hi: row.implied_hi,
     curve_value: row.model.curve_value,
@@ -834,6 +852,28 @@ export function radarRow(row: BoardRow): RadarRow {
     farm_steps: row.farm_steps,
     note: row.note,
   };
+}
+
+/** The live comparables behind each category's adjustment: the five largest by market cap, with
+ * their own multiple, so the detail view can show what an adjustment rests on. */
+export function categoryComps(
+  live: SnapshotProtocol[],
+): Record<string, { name: string; mcap_usd: number; tvl_usd: number; multiple: number }[]> {
+  const grouped = new Map<string, SnapshotProtocol[]>();
+  for (const p of live) {
+    const key = p.category ?? '';
+    const arr = grouped.get(key);
+    if (arr === undefined) grouped.set(key, [p]);
+    else arr.push(p);
+  }
+  const out: Record<string, { name: string; mcap_usd: number; tvl_usd: number; multiple: number }[]> = {};
+  for (const [cat, ps] of grouped) {
+    out[cat] = ps
+      .sort((a, b) => b.mcap_usd! - a.mcap_usd!)
+      .slice(0, 5)
+      .map((p) => ({ name: p.name, mcap_usd: p.mcap_usd!, tvl_usd: p.tvl_usd, multiple: round4(p.mcap_usd! / p.tvl_usd) }));
+  }
+  return out;
 }
 
 /** Everything the dashboard renders, from the snapshot. */
@@ -861,6 +901,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     validation,
     bootstrap: { resamples: BOOTSTRAP_RESAMPLES, seed: BOOTSTRAP_SEED },
     category_adjustments: categoryAdjustmentMap,
+    category_comps: categoryComps(comps),
     category_peers: categoryPeers,
     protocol_size: snapshot.protocols.length,
     pretoken_size: snapshot.protocols.filter((p) => isPreToken(p)).length,
